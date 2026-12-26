@@ -243,11 +243,11 @@ func scrape(dev *smartmeter.Device, logger *slog.Logger) {
 	if dev.IPAddr == "" {
 		ipAddr, err := dev.GetNeibourIP()
 		if err != nil {
-			logger.Warn("Failed to scan neighbor IP", "error", err)
+			logger.Info("Neighbor IP unavailable, attempting authentication", "error", err)
 			scrapeErrors.WithLabelValues(errorTypeIPResolve).Inc()
-			return
+		} else {
+			dev.IPAddr = ipAddr
 		}
-		dev.IPAddr = ipAddr
 	}
 
 	// プロパティ要求 (電力と電流)
@@ -263,25 +263,30 @@ func scrape(dev *smartmeter.Device, logger *slog.Logger) {
 		},
 	)
 
-	// クエリ実行
-	response, err := dev.QueryEchonetLite(request, smartmeter.Retry(3))
-	if err != nil {
-		logger.Info("Query failed, attempting re-auth", "error", err)
-		logger.Debug("Waiting before re-auth", "cooldown", reAuthCooldown.String())
-		time.Sleep(reAuthCooldown)
-		// 失敗時は再認証を試みる
+	// IPが不明ならクエリを省略し、Authenticate のスキャンで解決する。
+	var response *smartmeter.Frame
+	var err error
+	if dev.IPAddr != "" {
+		response, err = dev.QueryEchonetLite(request, smartmeter.Retry(3))
+		if err != nil {
+			logger.Info("Query failed, attempting re-auth", "error", err)
+			logger.Debug("Waiting before re-auth", "cooldown", reAuthCooldown.String())
+			time.Sleep(reAuthCooldown)
+		}
+	}
+	if dev.IPAddr == "" || err != nil {
 		if authErr := dev.Authenticate(); authErr != nil {
 			logger.Warn("Authentication failed", "error", authErr)
 			scrapeErrors.WithLabelValues(errorTypeAuth).Inc()
 			return
 		}
-		logger.Info("Re-authentication successful")
-		logger.Debug("Waiting before retrying query", "cooldown", postAuthCooldown.String())
+		logger.Info("Authentication successful")
+		logger.Debug("Waiting before post-auth query", "cooldown", postAuthCooldown.String())
 		time.Sleep(postAuthCooldown)
-		// 再試行
+		// 認証後のクエリ
 		response, err = dev.QueryEchonetLite(request, smartmeter.Retry(3))
 		if err != nil {
-			logger.Warn("Query failed after re-auth", "error", err)
+			logger.Warn("Query failed after authentication", "error", err)
 			scrapeErrors.WithLabelValues(errorTypeQuery).Inc()
 			return
 		}
