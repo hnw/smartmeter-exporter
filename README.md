@@ -68,13 +68,20 @@ docker pull ghcr.io/hnw/smartmeter-exporter:latest
 | `SMARTMETER_DEVICE` | `-device` | `/dev/ttyACM0` | Wi-SUN モジュールのシリアルデバイスパス |
 | `SMARTMETER_INTERVAL` | `-interval` | `60` | スクレイプ間隔（秒、最小 10） |
 | `SMARTMETER_PORT` | `-port` | `9102` | HTTP リッスンポート |
-| `SMARTMETER_CHANNEL` | `-channel` | `""` | Wi-SUN チャネル（指定するとスキャンをスキップ） |
-| `SMARTMETER_IPADDR` | `-ipaddr` | `""` | スマートメーターの IPv6 アドレス（指定するとスキャンをスキップ） |
-| `SMARTMETER_DSE` | `-dse` | `false` | Dual Stack Edition (DSE) 対応モジュールを使用する場合に `true` を指定 |
+| `SMARTMETER_CHANNEL` | `-channel` | `""` | 認証時にスキャンするチャネル（16 進数で `21`～`3C`、未指定で自動探索） |
+| `SMARTMETER_IPADDR` | `-ipaddr` | `""` | 初回の問い合わせ先の IPv6 アドレス（指定すると近隣テーブルの参照を省略） |
+| `SMARTMETER_DSE` | `-dse` | `true` | Dual Stack Edition (DSE) 非対応のモジュールでは `false` を指定 |
 | `SMARTMETER_VERBOSITY` | `-verbosity` | `1` | ログレベル（0: エラーのみ, 1: 通常, 2 以上: デバッグ） |
 | `SMARTMETER_LOG_FORMAT` | — | `text` | ログ出力フォーマット（`text` または `json`） |
 
-> ヒント: `SMARTMETER_CHANNEL` と `SMARTMETER_IPADDR` を固定することで、起動時のスキャン処理が省略され、接続が速くなります。初回起動時のログから値を確認してください。
+### チャネルと IPv6 アドレスの自動検出
+
+通常は `SMARTMETER_CHANNEL` と `SMARTMETER_IPADDR` をどちらも省略できます。起動時に Wi-SUN モジュールの近隣テーブルから IPv6 アドレスを取得できれば、まずそのアドレスに問い合わせます。アドレスを取得できない場合や問い合わせに失敗した場合は、スキャンと認証を行います。
+
+チャネルが未指定の場合、最初の認証時に全チャネルをスキャンするため、初回のデータ取得に時間がかかることがあります。全チャネルスキャンのタイムアウトは 120 秒です。通常の定期取得ではスキャンしません。
+
+- 同じプロセスで再認証するときは、検出済みのチャネルだけをスキャンします。メーターのチャネルが変わった場合は、チャネルを未指定にしてエクスポーターを再起動してください。
+- チャネルが分かっている場合は、例えば `SMARTMETER_CHANNEL=35` と指定すると、最初の認証からスキャン対象を絞れます。IPv6 アドレスの指定にかかわらず、認証時にはスキャンを行い、検出結果から IPv6 アドレスを更新します。
 
 ## 使い方
 
@@ -111,8 +118,9 @@ http://localhost:9102/metrics
 ```env
 SMARTMETER_ID=your-b-route-id
 SMARTMETER_PASSWORD=your-b-route-password
-SMARTMETER_CHANNEL=      # 任意: 固定チャネル
-SMARTMETER_IPADDR=       # 任意: 固定 IPv6 アドレス
+# 自動検出する場合はどちらも空のままにします
+SMARTMETER_CHANNEL=
+SMARTMETER_IPADDR=
 ```
 
 コンテナを起動します:
@@ -120,6 +128,8 @@ SMARTMETER_IPADDR=       # 任意: 固定 IPv6 アドレス
 ```bash
 docker compose up -d
 ```
+
+DSE 非対応のモジュールを使用する場合は、`docker-compose.yml` の `environment` で `SMARTMETER_DSE=false` の行をコメント解除してください。
 
 Wi-SUN モジュールが `/dev/ttyACM0` 以外のデバイスに接続されている場合は、`docker-compose.yml` の `devices` セクションを修正してください。
 
@@ -132,14 +142,14 @@ Wi-SUN モジュールが `/dev/ttyACM0` 以外のデバイスに接続されて
 | `smartmeter_current_amperes{phase="t"}` | Gauge | T 相の瞬時電流（A） |
 | `smartmeter_last_scrape_timestamp_seconds` | Gauge | 最後に成功したスクレイプの Unix タイムスタンプ |
 | `smartmeter_scrape_duration_seconds` | Histogram | スクレイプ所要時間（秒） |
-| `smartmeter_scrape_errors_total{type=...}` | Counter | 失敗したスクレイプの累計数（エラー種別付き） |
+| `smartmeter_scrape_errors_total{type=...}` | Counter | データ取得中に発生したエラーの累計数（種別ごと） |
 
 `smartmeter_scrape_errors_total` のエラー種別 (`type` ラベル):
 
 | 値 | 説明 |
 |---|---|
-| `ip_resolve` | IPv6 アドレスのスキャン失敗 |
-| `auth` | 再認証の失敗 |
+| `ip_resolve` | 近隣テーブルからの IPv6 アドレス取得失敗（その後の認証とデータ取得が成功しても加算） |
+| `auth` | スキャンまたは認証の失敗 |
 | `query` | ECHONET Lite クエリの失敗 |
 | `parse` | レスポンスのパース失敗 |
 
